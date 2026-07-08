@@ -1,0 +1,1 @@
+ALTER TABLE "mcp_catalog_team" ADD COLUMN "level" text;
