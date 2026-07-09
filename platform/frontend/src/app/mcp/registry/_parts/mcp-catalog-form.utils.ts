@@ -34,35 +34,57 @@ export function transformFormToApiData(
 
   // Handle local configuration
   if (values.serverType === "local" && values.localConfig) {
-    // Parse arguments string into array
-    const argumentsArray = values.localConfig.arguments
-      ? values.localConfig.arguments
-          .split("\n")
-          .map((arg) => arg.trim())
-          .filter((arg) => arg.length > 0)
-      : [];
+    const pastedConfig =
+      parseMcpConfigPaste(values.localConfig.arguments) ??
+      parseMcpConfigPaste(values.localConfig.command ?? "");
 
-    data.localConfig = {
-      command: values.localConfig.command || undefined,
-      arguments: argumentsArray.length > 0 ? argumentsArray : undefined,
-      environment: values.localConfig.environment,
-      envFrom:
-        values.localConfig.envFrom?.filter((e) => e.name.trim().length > 0) ||
-        undefined,
-      dockerImage: values.localConfig.dockerImage || undefined,
-      transportType: values.localConfig.transportType || undefined,
-      httpPort: values.localConfig.httpPort
-        ? Number(values.localConfig.httpPort)
-        : undefined,
-      httpPath: values.localConfig.httpPath || undefined,
-      serviceAccount: values.localConfig.serviceAccount || undefined,
-      imagePullSecrets:
-        values.localConfig.imagePullSecrets?.filter((s) => {
-          if (s.source === "existing") return s.name.trim().length > 0;
-          if (s.source === "credentials") return s.server.trim().length > 0;
-          return false;
-        }) || undefined,
-    };
+    if (pastedConfig?.serverType === "remote") {
+      data.serverType = "remote";
+      data.multitenant = false;
+      if (pastedConfig.serverUrl) {
+        data.serverUrl = pastedConfig.serverUrl;
+      }
+    } else {
+      const localConfig = {
+        ...values.localConfig,
+        ...pastedConfig?.localConfig,
+        environment:
+          pastedConfig?.localConfig?.environment ??
+          values.localConfig.environment,
+      };
+
+      // Parse arguments string into array
+      const argumentsArray = Array.isArray(localConfig.arguments)
+        ? localConfig.arguments
+        : localConfig.arguments
+          ? localConfig.arguments
+              .split("\n")
+              .map((arg) => arg.trim())
+              .filter((arg) => arg.length > 0)
+          : [];
+
+      data.localConfig = {
+        command: localConfig.command || undefined,
+        arguments: argumentsArray.length > 0 ? argumentsArray : undefined,
+        environment: localConfig.environment,
+        envFrom:
+          localConfig.envFrom?.filter((e) => e.name.trim().length > 0) ||
+          undefined,
+        dockerImage: localConfig.dockerImage || undefined,
+        transportType: localConfig.transportType || undefined,
+        httpPort: localConfig.httpPort
+          ? Number(localConfig.httpPort)
+          : undefined,
+        httpPath: localConfig.httpPath || undefined,
+        serviceAccount: localConfig.serviceAccount || undefined,
+        imagePullSecrets:
+          localConfig.imagePullSecrets?.filter((s) => {
+            if (s.source === "existing") return s.name.trim().length > 0;
+            if (s.source === "credentials") return s.server.trim().length > 0;
+            return false;
+          }) || undefined,
+      };
+    }
 
     // BYOS: Include local config vault path and key if set
     if (values.localConfigVaultPath && values.localConfigVaultKey) {
@@ -801,6 +823,145 @@ export function transformExternalCatalogToFormValues(
     scope: "personal",
     teams: [],
   } as McpCatalogFormValues;
+}
+
+type ImportedEnvironmentVar = NonNullable<
+  NonNullable<McpCatalogFormValues["localConfig"]>["environment"]
+>[number];
+
+type ImportedMcpConfig = {
+  serverType?: "local" | "remote";
+  serverUrl?: string;
+  localConfig?: {
+    command?: string;
+    arguments?: string[];
+    environment?: ImportedEnvironmentVar[];
+    dockerImage?: string;
+    transportType?: "stdio" | "streamable-http";
+  };
+};
+
+function parseMcpConfigPaste(value: string): ImportedMcpConfig | null {
+  const trimmed = value.trim();
+  if (!trimmed || (!trimmed.startsWith("[") && !trimmed.startsWith("{"))) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (Array.isArray(parsed)) {
+    return {
+      localConfig: {
+        arguments: parsed.map((arg) => String(arg)),
+      },
+    };
+  }
+
+  if (!isRecord(parsed)) {
+    return null;
+  }
+
+  const server = findPastedServerConfig(parsed);
+  if (!server) return null;
+
+  const serverType = getServerType(server);
+  if (serverType === "remote") {
+    const serverUrl = getString(server.url);
+    return serverUrl ? { serverType, serverUrl } : null;
+  }
+
+  const args = Array.isArray(server.args)
+    ? server.args.map((arg) => String(arg))
+    : undefined;
+  const environment = isRecord(server.env)
+    ? Object.entries(server.env).map(([key, rawValue]) =>
+        importEnvironmentVariable(key, rawValue),
+      )
+    : undefined;
+
+  return {
+    serverType: "local",
+    localConfig: {
+      command: getString(server.command),
+      arguments: args,
+      environment,
+      dockerImage: getString(server.docker_image),
+      transportType:
+        getString(server.type) === "streamable-http"
+          ? "streamable-http"
+          : undefined,
+    },
+  };
+}
+
+function findPastedServerConfig(config: Record<string, unknown>) {
+  const server = config.server;
+  if (isRecord(server)) return server;
+
+  for (const wrapperKey of ["mcpServers", "servers"] as const) {
+    const wrappedServers = config[wrapperKey];
+    if (!isRecord(wrappedServers)) continue;
+    const firstServer = Object.values(wrappedServers).find(isServerLikeConfig);
+    if (firstServer && isRecord(firstServer)) return firstServer;
+  }
+
+  if (isServerLikeConfig(config)) return config;
+
+  const firstNestedServer = Object.values(config).find(isServerLikeConfig);
+  return isRecord(firstNestedServer) ? firstNestedServer : null;
+}
+
+function isServerLikeConfig(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    (typeof value.command === "string" ||
+      typeof value.url === "string" ||
+      Array.isArray(value.args))
+  );
+}
+
+function getServerType(server: Record<string, unknown>): "local" | "remote" {
+  const type = getString(server.type);
+  if (type === "http" || type === "remote") return "remote";
+  if (typeof server.url === "string") return "remote";
+  return "local";
+}
+
+function importEnvironmentVariable(
+  key: string,
+  rawValue: unknown,
+): ImportedEnvironmentVar {
+  const value = rawValue == null ? "" : String(rawValue);
+  const promptOnInstallation =
+    /\$\{input:[^}]+}/.test(value) ||
+    /^<[^>]+>$/.test(value) ||
+    /^(your|replace|token|api[_-]?key)/i.test(value);
+
+  return {
+    key,
+    type: promptOnInstallation ? "secret" : "plain_text",
+    value: promptOnInstallation ? undefined : value,
+    promptOnInstallation,
+    required: promptOnInstallation,
+    description: promptOnInstallation
+      ? "Imported from pasted MCP config placeholder"
+      : "",
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function getString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0
+    ? value
+    : undefined;
 }
 
 function buildStaticHeaderUserConfig(

@@ -7,6 +7,115 @@ import {
 } from "./mcp-catalog-form.utils";
 
 describe("transformFormToApiData", () => {
+  it("accepts a JSON args array pasted into the local Arguments field", () => {
+    const values: McpCatalogFormValues = {
+      name: "Pasted Args MCP",
+      description: "",
+      icon: null,
+      serverType: "local",
+      serverUrl: "",
+      authMethod: "none",
+      includeBearerPrefix: true,
+      authHeaderName: "",
+      additionalHeaders: [],
+      oauthConfig: undefined,
+      enterpriseManagedConfig: null,
+      localConfig: {
+        command: "npx",
+        arguments: `["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]`,
+        environment: [],
+        envFrom: [],
+        dockerImage: "",
+        transportType: "stdio",
+        httpPort: "",
+        httpPath: "/mcp",
+        serviceAccount: "",
+        imagePullSecrets: [],
+      },
+      deploymentSpecYaml: "",
+      originalDeploymentSpecYaml: "",
+      oauthClientSecretVaultPath: "",
+      oauthClientSecretVaultKey: "",
+      localConfigVaultPath: "",
+      localConfigVaultKey: "",
+      labels: [],
+      scope: "personal",
+      teams: [],
+    };
+
+    expect(transformFormToApiData(values).localConfig).toMatchObject({
+      command: "npx",
+      arguments: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+    });
+  });
+
+  it("accepts a full mcpServers config pasted into the local Arguments field", () => {
+    const values: McpCatalogFormValues = {
+      name: "Pasted Config MCP",
+      description: "",
+      icon: null,
+      serverType: "local",
+      serverUrl: "",
+      authMethod: "none",
+      includeBearerPrefix: true,
+      authHeaderName: "",
+      additionalHeaders: [],
+      oauthConfig: undefined,
+      enterpriseManagedConfig: null,
+      localConfig: {
+        command: "",
+        arguments: JSON.stringify({
+          mcpServers: {
+            sonarqube: {
+              command: "docker",
+              args: ["run", "-i", "--rm", "mcp/sonarqube"],
+              env: {
+                SONARQUBE_TOKEN: "<token>",
+                SONARQUBE_ORG: "demo-org",
+              },
+            },
+          },
+        }),
+        environment: [],
+        envFrom: [],
+        dockerImage: "",
+        transportType: "stdio",
+        httpPort: "",
+        httpPath: "/mcp",
+        serviceAccount: "",
+        imagePullSecrets: [],
+      },
+      deploymentSpecYaml: "",
+      originalDeploymentSpecYaml: "",
+      oauthClientSecretVaultPath: "",
+      oauthClientSecretVaultKey: "",
+      localConfigVaultPath: "",
+      localConfigVaultKey: "",
+      labels: [],
+      scope: "personal",
+      teams: [],
+    };
+
+    const result = transformFormToApiData(values);
+
+    expect(result.localConfig).toMatchObject({
+      command: "docker",
+      arguments: ["run", "-i", "--rm", "mcp/sonarqube"],
+      environment: [
+        expect.objectContaining({
+          key: "SONARQUBE_TOKEN",
+          type: "secret",
+          promptOnInstallation: true,
+        }),
+        expect.objectContaining({
+          key: "SONARQUBE_ORG",
+          type: "plain_text",
+          value: "demo-org",
+        }),
+      ],
+    });
+  });
+
   it("maps custom auth and additional headers into userConfig", () => {
     const values: McpCatalogFormValues = {
       name: "Header MCP",
